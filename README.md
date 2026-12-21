@@ -3,8 +3,8 @@
 Lights a 3D-printed model of the UT Tower the way the real one is lit tonight, with nothing running at home
 except the model itself.
 
-- Every 15 minutes a GitHub Actions job reads UT's official "Why is it lit?" feed (tower.utexas.edu).
-- At Austin sunset it tells the model's WLED controller which preset to show. Lights go off at midnight.
+- Every 15 minutes in the evening (about 4 pm to midnight Austin time) a GitHub Actions job reads UT's official "Why is it lit?" feed (tower.utexas.edu).
+- At Austin sunset it tells the model's WLED controller which preset to show. Lights go off at 10 pm.
   - No post for tonight: **white** (preset 1)
   - "The top of the Tower will shine burnt orange": **orange top** (preset 2)
   - "The Tower will shine burnt orange": **all orange** (preset 3)
@@ -22,7 +22,7 @@ except the model itself.
    token should be limited to this one topic.
 3. **GitHub.** In this repository's Settings -> Secrets and variables -> Actions, add a secret named
    `MQTT_TOKEN` holding the token. Optional variables: `MQTT_TOPIC` (default `uttower`) and
-   `LIGHTS_OFF` (default `00:00`).
+   `LIGHTS_OFF` (the workflow uses `22:00` when it isn't set).
 4. Run the "Tower lights" workflow once by hand from the Actions tab to check it.
 
 ## Try it locally

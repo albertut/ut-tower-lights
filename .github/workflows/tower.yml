@@ -1,11 +1,13 @@
 name: Tower lights
 
-# Every 15 minutes: read UT's "Why is it lit?" feed and send the model its look over MQTT.
+# Every 15 minutes in the evening: read UT's "Why is it lit?" feed and send the model its look over MQTT.
+# Hours are UTC. 22-04 UTC is 4 pm to 11 pm in Austin in winter and 5 pm to midnight in summer,
+# which covers the earliest sunset and several checks after the 10 pm lights-off.
 # Minutes are off the hour on purpose; GitHub's scheduler is busiest at :00.
 # Also runs on every push, so a change to the code is tried straight away.
 on:
   schedule:
-    - cron: "7,22,37,52 * * * *"
+    - cron: "7,22,37,52 0-4,22-23 * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -24,7 +26,8 @@ jobs:
     env:
       MQTT_TOKEN: ${{ secrets.MQTT_TOKEN }}
       MQTT_TOPIC: ${{ vars.MQTT_TOPIC }}
-      LIGHTS_OFF: ${{ vars.LIGHTS_OFF }}
+      # Lights-off time in Austin, 24-hour. A repository variable named LIGHTS_OFF overrides it.
+      LIGHTS_OFF: ${{ vars.LIGHTS_OFF || '22:00' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
