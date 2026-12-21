@@ -1,0 +1,37 @@
+name: Tower lights
+
+# Every 15 minutes: read UT's "Why is it lit?" feed and send the model its look over MQTT.
+# Minutes are off the hour on purpose; GitHub's scheduler is busiest at :00.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: tower-lights
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MQTT_TOKEN: ${{ secrets.MQTT_TOKEN }}
+      MQTT_TOPIC: ${{ vars.MQTT_TOPIC }}
+      LIGHTS_OFF: ${{ vars.LIGHTS_OFF }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet paho-mqtt
+      - name: Tests
+        run: python -m unittest discover -s tests -t .
+      - name: Tonight's plan
+        run: python -m towerlights.cloud --show
+      - name: Send it to the model
+        if: env.MQTT_TOKEN != ''
+        run: python -m towerlights.cloud
