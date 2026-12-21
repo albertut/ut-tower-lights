@@ -2,10 +2,13 @@ name: Tower lights
 
 # Every 15 minutes: read UT's "Why is it lit?" feed and send the model its look over MQTT.
 # Minutes are off the hour on purpose; GitHub's scheduler is busiest at :00.
+# Also runs on every push, so a change to the code is tried straight away.
 on:
   schedule:
     - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
+  push:
+    branches: [main]
 
 concurrency:
   group: tower-lights
