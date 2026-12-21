@@ -1,54 +1,81 @@
-"""One cloud run: read UT's feed, decide tonight's look, and send it to the model over MQTT when it changes.
+"""One cloud run: read UT's feed and tell the model what tonight's look is.
 
     python3 -m towerlights.cloud [--show]
 
-There is nothing to keep running at home: a scheduled job runs this every few minutes, and the WLED
-controller listens to an MQTT broker for commands.
+The model keeps its own clock. WLED's timers switch the lights on at sunset (by loading its "Tonight"
+preset) and off at lights-off, so the nightly on and off never wait for this job. That matters because
+the scheduler that runs this job can be hours late.
 
-The last command is published *retained* on <topic>/api. That one message does three jobs:
-  - it is the memory between runs (a run only publishes when the command would change),
-  - WLED gets it again whenever it reconnects, so a power or Wi-Fi blip heals itself,
-  - a change made by hand in the WLED app is left alone until the next change of plan
-    (sunset, lights-off, or a new announcement from UT).
+This job only keeps the "Tonight" preset right. On each run it works out the look for this evening (or
+the coming one) and, when that differs from what it last staged:
+  - rewrites the "Tonight" preset over MQTT. WLED shows a preset as it saves it, so
+  - outside the evening it switches the lights straight back off (a short blink),
+  - during the evening it leaves the new look showing.
+What was last staged is kept as a retained message on <topic>/cloud/staged, which WLED doesn't listen to.
+A run that finds nothing to change sends nothing, so a change made by hand in the WLED app is left alone.
 
 Settings come from the environment:
   MQTT_TOKEN   broker login (required unless --show)
   MQTT_HOST    default mqtt.flespi.io
   MQTT_PORT    default 8883 (TLS)
   MQTT_TOPIC   WLED's device topic, default "uttower"
-  LIGHTS_OFF   "HH:MM", default "00:00"
+  LIGHTS_OFF   "HH:MM", default "22:00"; only used to tell evening from daytime. The time the lights
+               actually go off is the timer set in WLED.
 """
 import json
 import os
 import sys
 import threading
+import time as time_module
 from datetime import datetime, time
 
 from .feed import AUSTIN, fetch_nights
 from .sync import Settings, plan
 
 
-def command(preset):
-    """The WLED JSON API call for a preset; None means off."""
-    body = {"on": False} if preset is None else {"on": True, "ps": preset}
-    return json.dumps(body, separators=(",", ":"))
+TONIGHT_PRESET = 6   # the WLED preset the sunset timer loads
+SETTLE_SECONDS = 3   # give WLED time to save a preset before the next command
 
 
-def run(now, nights, settings, broker, topic, log=print):
-    """Send the planned look if it differs from the last command sent. Returns True when it published."""
-    _, preset, why = plan(now, nights, settings)
-    wanted = command(preset)
-    api = f"{topic}/api"
-    if broker.retained(api) == wanted:
-        log(f"No change: {'off' if preset is None else f'preset {preset}'}: {why}")
+def look(preset):
+    """What the "Tonight" preset should do, as a WLED HTTP-API string; None means stay off."""
+    return "T=0" if preset is None else f"T=1&PL={preset}"
+
+
+def tonight(now, nights, settings):
+    """Return (lit_now, preset, why) for this evening if it is under way, otherwise for the coming one."""
+    (window, day), preset, why = plan(now, nights, settings)
+    if window == "evening":
+        return True, preset, why
+    night = nights.get(day)
+    state = night.state if night else "white"
+    why = f"{day}: {night.title}" if night else f"{day}: no special lighting announced"
+    return False, (None if state == "dark" else settings.presets[state]), f"{state} ({why})"
+
+
+def run(now, nights, settings, broker, topic, log=print, pause=time_module.sleep):
+    """Stage tonight's look if it differs from the one staged last. Returns True when it sent anything."""
+    lit_now, preset, why = tonight(now, nights, settings)
+    wanted = look(preset)
+    api, staged = f"{topic}/api", f"{topic}/cloud/staged"
+    name = "off" if preset is None else f"preset {preset}"
+    if broker.retained(api) is not None:
+        broker.clear(api)   # left by the first version of this job; WLED would replay it on every reconnect
+    if broker.retained(staged) == wanted:
+        log(f"No change: tonight is {name}: {why}")
         return False
-    broker.publish(api, wanted)
-    log(f"Set {'off' if preset is None else f'preset {preset}'}: {why}")
+    save = {"psave": TONIGHT_PRESET, "o": True, "n": "Tonight", "win": wanted}
+    broker.send(api, json.dumps(save, separators=(",", ":")))
+    if not lit_now:
+        pause(SETTLE_SECONDS)
+        broker.send(api, '{"on":false}')
+    broker.publish(staged, wanted)
+    log(f"Staged {name} for tonight{' and showing it now' if lit_now else ''}: {why}")
     return True
 
 
 class Broker:
-    """The two things a run needs from MQTT: read a topic's retained message, and publish one."""
+    """What a run needs from MQTT: read a topic's retained message, and send, keep or clear one."""
 
     def __init__(self, host, port, token, timeout=15):
         import paho.mqtt.client as mqtt
@@ -84,8 +111,20 @@ class Broker:
         self._client.unsubscribe(topic)
         return got[0] if got else None
 
+    def send(self, topic, payload):
+        """A one-off message: delivered now, not kept by the broker."""
+        self._publish(topic, payload, retain=False)
+
     def publish(self, topic, payload):
-        info = self._client.publish(topic, payload, qos=1, retain=True)
+        """A retained message: the broker keeps it and hands it to later subscribers."""
+        self._publish(topic, payload, retain=True)
+
+    def clear(self, topic):
+        """Remove a topic's retained message."""
+        self._publish(topic, b"", retain=True)
+
+    def _publish(self, topic, payload, retain):
+        info = self._client.publish(topic, payload, qos=1, retain=retain)
         info.wait_for_publish(self.timeout)
         if not info.is_published():
             raise OSError("The MQTT broker didn't confirm the message")
@@ -101,15 +140,16 @@ def main(argv=None):
     def log(msg):
         print(f"{datetime.now(AUSTIN):%Y-%m-%d %H:%M} {msg}", flush=True)
 
-    h, m = (int(x) for x in (os.environ.get("LIGHTS_OFF") or "00:00").split(":"))
+    h, m = (int(x) for x in (os.environ.get("LIGHTS_OFF") or "22:00").split(":"))
     settings = Settings(lights_off=time(h, m))
     nights = fetch_nights()
     now = datetime.now(AUSTIN)
 
     if "--show" in argv:
-        _, preset, why = plan(now, nights, settings)
-        print(f"Now: {'off' if preset is None else f'preset {preset}'}: {why}")
-        print(f"Would send: {command(preset)}")
+        lit_now, preset, why = tonight(now, nights, settings)
+        print(f"{'This evening' if lit_now else 'The coming evening'}: "
+              f"{'off' if preset is None else f'preset {preset}'}: {why}")
+        print(f"Tonight preset would be: {look(preset)}")
         for day in sorted(nights)[-5:]:
             print(f"  {day} {nights[day].state:5} {nights[day].title}")
         return 0

@@ -1,13 +1,13 @@
 name: Tower lights
 
-# Every 15 minutes in the evening: read UT's "Why is it lit?" feed and send the model its look over MQTT.
-# Hours are UTC. 22-04 UTC is 4 pm to 11 pm in Austin in winter and 5 pm to midnight in summer,
-# which covers the earliest sunset and several checks after the 10 pm lights-off.
-# Minutes are off the hour on purpose; GitHub's scheduler is busiest at :00.
+# Reads UT's "Why is it lit?" feed and keeps the model's "Tonight" preset right, over MQTT.
+# The model switches itself on at sunset and off at night with its own timers, so this job being late
+# doesn't matter for that. It is asked for every 15 minutes, all day, because GitHub's scheduler has
+# been running it hours late and skipping runs: the more chances, the sooner a new announcement lands.
 # Also runs on every push, so a change to the code is tried straight away.
 on:
   schedule:
-    - cron: "7,22,37,52 0-4,22-23 * * *"
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -26,7 +26,7 @@ jobs:
     env:
       MQTT_TOKEN: ${{ secrets.MQTT_TOKEN }}
       MQTT_TOPIC: ${{ vars.MQTT_TOPIC }}
-      # Lights-off time in Austin, 24-hour. A repository variable named LIGHTS_OFF overrides it.
+      # When the evening ends in Austin, 24-hour. Keep it the same as the off timer set in WLED.
       LIGHTS_OFF: ${{ vars.LIGHTS_OFF || '22:00' }}
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +38,6 @@ jobs:
         run: python -m unittest discover -s tests -t .
       - name: Tonight's plan
         run: python -m towerlights.cloud --show
-      - name: Send it to the model
+      - name: Tell the model
         if: env.MQTT_TOKEN != ''
         run: python -m towerlights.cloud
